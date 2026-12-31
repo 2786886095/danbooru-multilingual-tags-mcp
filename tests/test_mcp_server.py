@@ -146,6 +146,12 @@ async def test_stdio_mcp_e2e(db_path: pathlib.Path) -> None:
             assert data_fmt["unknown_tags"] == ["fake_typo_999"], data_fmt
             assert data_fmt["meta_tags"] == ["highres"], data_fmt
 
+            # Call list_taxonomy (verify single structured JSON object)
+            r_tax = await session.call_tool("list_taxonomy", {"level": 2, "level1": "头发"})
+            assert len(r_tax.content) == 1, f"Expected single TextContent, got {len(r_tax.content)}"
+            data_tax = json.loads(r_tax.content[0].text)
+            assert data_tax["level"] == 2 and data_tax["count"] == 2, data_tax
+
             # Call get_dictionary_stats
             r_stats = await session.call_tool("get_dictionary_stats", {})
             data_stats = json.loads(r_stats.content[0].text)

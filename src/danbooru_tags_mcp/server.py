@@ -89,14 +89,15 @@ def list_taxonomy(
     level2: str = "",
     keyword: str = "",
     limit: int = 100,
-) -> list[dict[str, Any]]:
+) -> dict[str, Any]:
     """List or filter the 3-level MECE taxonomy (20 Level-1 domains, 72 Level-2 buckets, 661 Level-3 subcategories).
 
     - `level=1`: list all 20 Level-1 domains.
     - `level=2`: list Level-2 buckets (optionally filtered by `level1` or `keyword`).
     - `level=3`: list Level-3 subcategories (optionally filtered by `level1`, `level2`, or `keyword`).
     """
-    return get_db().list_taxonomy(level=level, level1=level1, level2=level2, keyword=keyword, limit=limit)
+    items = get_db().list_taxonomy(level=level, level1=level1, level2=level2, keyword=keyword, limit=limit)
+    return {"level": level, "count": len(items), "items": items}
 
 
 @mcp.tool()
