@@ -25,7 +25,7 @@
 
 如果你只想在电脑上查词、用 Excel 筛选或导入 SD WebUI / ComfyUI 自动补全插件，可直接前往 **[GitHub Releases](https://github.com/2786886095/danbooru-multilingual-tags-mcp/releases/latest)** 下载：
 
-- **`D站全量标签四语词典_中文整理版_2026-12-31.zip`**（`~277 MB`，解压后包含：离线双击可视化网页检索器、72 张分用途 Excel 表格、7 档使用量统计表、SD/ComfyUI TagComplete 自动补全词库、`AI调用与检索指南_AGENTS.md`）
+- **`danbooru-multilingual-tags-zh-pack-2026-12-31.zip`**（`~277 MB`，解压后即为 `D站全量标签四语词典（中文整理版）`，包含：离线双击可视化网页检索器、72 张分用途 Excel 表格、7 档使用量统计表、SD/ComfyUI TagComplete 自动补全词库、`AI调用与检索指南_AGENTS.md`）
 - **`danbooru-tags-mcp-db-2026-12-31.sqlite.gz`**（`~174 MB`，MCP 服务专用预构建 SQLite+FTS5 数据库）
 
 ---
