@@ -17,7 +17,7 @@
 - **生图提示词防翻车校验**：
   - 内置 `get_tag_detail` 防多义词误用（如 `collar` = 颈圈、`cuffs` = 手铐、`bangs` = 刘海、`ahoge` = 呆毛）；
   - 内置 `format_prompt` 自动适配 **NovelAI** 与 **SD WebUI / ComfyUI** 格式，精确保护 Danbooru 真实颜文字（`^_^`、`>_<`、`0_0`、`3_3`、`<|>_<|>` 等），幂等转义字面括号 `\(` `\)`，并自动标出拼写错误/幻觉 tag、元标签与极冷门词。
-- **开箱即用**：首次启动自动从 [GitHub Releases](https://github.com/2786886095/danbooru-multilingual-tags-mcp/releases) 下载压缩数据库（`~174 MB`）并完成 SHA256 校验后本地缓存，后续全部离线毫秒级响应；也可通过环境变量直连本地数据库。
+- **开箱即用 + 国内镜像自动竞速加速**：首次启动自动并发测速内置国内 GitHub Release 加速节点（`cdn.gh-proxy.org`、`hk.gh-proxy.org`、`edgeone.gh-proxy.org`、`gh-proxy.org`、`gh-proxy.com`、`ghproxy.net`）与 GitHub 直连，择优下载并支持断点续传 + **双 SHA256 严格校验**（压缩包与解压后 SQLite 均核验，防节点异常/篡改），缓存后全程离线毫秒级响应。
 
 ---
 
@@ -26,7 +26,9 @@
 如果你只想在电脑上查词、用 Excel 筛选或导入 SD WebUI / ComfyUI 自动补全插件，可直接前往 **[GitHub Releases](https://github.com/2786886095/danbooru-multilingual-tags-mcp/releases/latest)** 下载：
 
 - **`danbooru-multilingual-tags-zh-pack-2026-12-31.zip`**（`~277 MB`，解压后即为 `D站全量标签四语词典（中文整理版）`，包含：离线双击可视化网页检索器、72 张分用途 Excel 表格、7 档使用量统计表、SD/ComfyUI TagComplete 自动补全词库、`AI调用与检索指南_AGENTS.md`）
+  - 国内高速镜像直链：[cdn.gh-proxy.org 加速下载](https://cdn.gh-proxy.org/https://github.com/2786886095/danbooru-multilingual-tags-mcp/releases/download/v2026.12.31/danbooru-multilingual-tags-zh-pack-2026-12-31.zip) ｜ [hk.gh-proxy.org 备用加速](https://hk.gh-proxy.org/https://github.com/2786886095/danbooru-multilingual-tags-mcp/releases/download/v2026.12.31/danbooru-multilingual-tags-zh-pack-2026-12-31.zip)
 - **`danbooru-tags-mcp-db-2026-12-31.sqlite.gz`**（`~174 MB`，MCP 服务专用预构建 SQLite+FTS5 数据库）
+  - 国内高速镜像直链：[cdn.gh-proxy.org 加速下载](https://cdn.gh-proxy.org/https://github.com/2786886095/danbooru-multilingual-tags-mcp/releases/download/v2026.12.31/danbooru-tags-mcp-db-2026-12-31.sqlite.gz) ｜ [edgeone.gh-proxy.org 备用加速](https://edgeone.gh-proxy.org/https://github.com/2786886095/danbooru-multilingual-tags-mcp/releases/download/v2026.12.31/danbooru-tags-mcp-db-2026-12-31.sqlite.gz)
 
 ---
 
@@ -53,13 +55,46 @@
 }
 ```
 
-> **提示**：首次启动时会自动下载数据库并缓存至 `~/.danbooru-tags-mcp/`。如果希望先提前下载好数据库再接入客户端，可先在终端执行一次：
+> **提示（国内网络免翻墙自动加速）**：
+> - 首次启动默认启用 `auto` 模式：自动并发测速 6 个国内加速镜像节点与 GitHub 直连，挑选最快可用节点下载（支持 HTTP Range 断点续传 + 双重 SHA256 校验，失败自动顺延切换下一节点），下载后缓存在 `~/.danbooru-tags-mcp/`，之后永久离线秒启。
+> - 建议首次使用前在终端预下载数据库（国内可叠加清华 PyPI 源与 `--mirror cn` 强制优先国内节点）：
 > ```bash
-> uvx --from git+https://github.com/2786886095/danbooru-multilingual-tags-mcp.git danbooru-tags-mcp --download-only
+> # Windows PowerShell（全链路国内加速）
+> $env:UV_INDEX_URL="https://pypi.tuna.tsinghua.edu.cn/simple"
+> uvx --from git+https://cdn.gh-proxy.org/https://github.com/2786886095/danbooru-multilingual-tags-mcp.git danbooru-tags-mcp --mirror cn --download-only
+>
+> # macOS / Linux（全链路国内加速）
+> UV_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple \
+>   uvx --from git+https://cdn.gh-proxy.org/https://github.com/2786886095/danbooru-multilingual-tags-mcp.git danbooru-tags-mcp --mirror cn --download-only
 > ```
-> 网络较慢时，可通过环境变量 `DANBOORU_TAGS_DB_URL` 指定镜像下载链接，或手动从 Release 下载解压后设置 `DANBOORU_TAGS_DB` 指向本地 `.sqlite` 文件。
+> - 如需查看当前网络到各加速节点的实时延迟，运行：
+> ```bash
+> uvx --from git+https://github.com/2786886095/danbooru-multilingual-tags-mcp.git danbooru-tags-mcp --probe-mirrors
+> ```
 
-### 方式二：本地仓库 + 本地数据库（0 网络依赖，极速启动）
+### 方式二：国内纯镜像 `mcp_config.json` 配置（免科学上网）
+
+```json
+{
+  "mcpServers": {
+    "danbooru-tags": {
+      "command": "uvx",
+      "args": [
+        "--from",
+        "git+https://cdn.gh-proxy.org/https://github.com/2786886095/danbooru-multilingual-tags-mcp.git",
+        "danbooru-tags-mcp",
+        "--mirror",
+        "cn"
+      ],
+      "env": {
+        "UV_INDEX_URL": "https://pypi.tuna.tsinghua.edu.cn/simple"
+      }
+    }
+  }
+}
+```
+
+### 方式三：本地仓库 + 本地数据库（0 网络依赖，极速启动）
 
 ```bash
 git clone https://github.com/2786886095/danbooru-multilingual-tags-mcp.git
@@ -91,8 +126,9 @@ cd danbooru-multilingual-tags-mcp
 | 环境变量 | 说明 |
 | :--- | :--- |
 | `DANBOORU_TAGS_DB` | 直接指定本地 `.sqlite` 数据库绝对路径（最高优先级，完全离线） |
+| `DANBOORU_TAGS_MIRROR` | 下载镜像模式：`auto`（默认，国内镜像与 GitHub 自动并发测速择优）、`cn`（优先国内镜像节点）、`direct`（仅直连 GitHub），或自定义镜像前缀（如 `https://cdn.gh-proxy.org/`） |
+| `DANBOORU_TAGS_DB_URL` | 直接指定完整 `.sqlite.gz` 下载 URL（最高网络优先级，覆盖 `--mirror`） |
 | `DANBOORU_TAGS_CACHE_DIR` | 自定义自动下载缓存目录（默认 `~/.danbooru-tags-mcp`） |
-| `DANBOORU_TAGS_DB_URL` | 自定义 `.sqlite.gz` 下载地址（适用于代理/镜像加速） |
 
 ---
 

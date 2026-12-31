@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import gzip
 import hashlib
 import os
@@ -10,7 +11,9 @@ import shutil
 import sqlite3
 import sys
 import tempfile
+import time
 import unicodedata
+import urllib.error
 import urllib.request
 from typing import Any
 
@@ -23,8 +26,19 @@ DEFAULT_GZ_URL = (
     f"https://github.com/2786886095/danbooru-multilingual-tags-mcp/releases/download/"
     f"{DEFAULT_RELEASE_TAG}/{DEFAULT_DB_FILENAME}.gz"
 )
-# Expected SHA256 of the uncompressed 2026-12-31 SQLite database
+# Expected SHA256 hashes of the 2026-12-31 database (strict cryptographic integrity check for mirrors)
+EXPECTED_GZ_SHA256 = "505d4f68813317631f02ac320d3f8a03149c56a70a5410bc8f30213d764074cc"
 EXPECTED_DB_SHA256 = "d8396033ca023c7d9b656eea70d384bcb948e8e2d57229d9ef1542f0b736b376"
+
+# Live-verified China GitHub Release acceleration mirrors (all verified with SHA256 after download)
+CN_MIRROR_PREFIXES: tuple[tuple[str, str], ...] = (
+    ("cdn.gh-proxy.org", "https://cdn.gh-proxy.org/"),
+    ("hk.gh-proxy.org", "https://hk.gh-proxy.org/"),
+    ("edgeone.gh-proxy.org", "https://edgeone.gh-proxy.org/"),
+    ("gh-proxy.org", "https://gh-proxy.org/"),
+    ("gh-proxy.com", "https://gh-proxy.com/"),
+    ("ghproxy.net", "https://ghproxy.net/"),
+)
 
 CATEGORY_LABELS = {
     0: "general",
@@ -56,12 +70,147 @@ def _default_cache_dir() -> pathlib.Path:
     return pathlib.Path.home() / ".danbooru-tags-mcp"
 
 
+def _build_candidate_urls(mirror: str | None = None) -> list[tuple[str, str]]:
+    """Build ordered `(label, url)` download candidates according to env/CLI mirror preference."""
+    custom_url = os.environ.get("DANBOORU_TAGS_DB_URL", "").strip()
+    if custom_url:
+        return [("custom-url", custom_url)]
+
+    mode = (mirror if mirror is not None else os.environ.get("DANBOORU_TAGS_MIRROR", "auto")).strip()
+    mode_low = mode.lower()
+
+    if mode_low == "direct":
+        return [("github-direct", DEFAULT_GZ_URL)]
+
+    if mode_low.startswith("http://") or mode_low.startswith("https://"):
+        prefix = mode if mode.endswith("/") else mode + "/"
+        return [("custom-mirror", prefix + DEFAULT_GZ_URL), ("github-direct", DEFAULT_GZ_URL)]
+
+    cn_list = [(name, prefix + DEFAULT_GZ_URL) for name, prefix in CN_MIRROR_PREFIXES]
+    if mode_low in ("cn", "china", "mirror"):
+        return [*cn_list, ("github-direct", DEFAULT_GZ_URL)]
+
+    # Default "auto": race all verified CN mirrors + GitHub direct
+    return [("github-direct", DEFAULT_GZ_URL), *cn_list]
+
+
+def probe_mirrors(mirror: str | None = None, timeout: float = 6.0) -> list[dict[str, Any]]:
+    """Concurrently probe candidate download URLs with a 32-byte gzip Range check and sort by latency."""
+    candidates = _build_candidate_urls(mirror)
+
+    def _probe_one(item: tuple[str, str]) -> dict[str, Any]:
+        name, url = item
+        t0 = time.perf_counter()
+        try:
+            req = urllib.request.Request(
+                url,
+                headers={"User-Agent": "danbooru-tags-mcp/0.1.0", "Range": "bytes=0-31"},
+            )
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                head = resp.read(32)
+                ms = round((time.perf_counter() - t0) * 1000.0, 1)
+                ok = len(head) >= 2 and head[:2] == b"\x1f\x8b"
+                return {
+                    "name": name,
+                    "url": url,
+                    "ok": ok,
+                    "status": getattr(resp, "status", 200),
+                    "latency_ms": ms,
+                    "error": "" if ok else "non-gzip response",
+                }
+        except Exception as exc:
+            ms = round((time.perf_counter() - t0) * 1000.0, 1)
+            return {
+                "name": name,
+                "url": url,
+                "ok": False,
+                "status": 0,
+                "latency_ms": ms,
+                "error": str(exc)[:120],
+            }
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, max(1, len(candidates)))) as ex:
+        results = list(ex.map(_probe_one, candidates))
+    results.sort(key=lambda r: (not r["ok"], r["latency_ms"]))
+    return results
+
+
+def _download_with_resume(url: str, label: str, dest_gz: pathlib.Path, max_attempts: int = 4) -> None:
+    """Download `.sqlite.gz` with gzip magic verification, HTTP Range resume, and stderr progress."""
+    downloaded = 0
+    total_expected = 0
+    t_start = time.perf_counter()
+
+    for attempt in range(1, max_attempts + 1):
+        headers = {"User-Agent": "danbooru-tags-mcp/0.1.0"}
+        if downloaded > 0:
+            headers["Range"] = f"bytes={downloaded}-"
+        req = urllib.request.Request(url, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=180) as resp:
+                status = getattr(resp, "status", 200)
+                if downloaded > 0 and status != 206:
+                    # Server ignored Range header; restart cleanly from 0
+                    downloaded = 0
+                content_len = int(resp.headers.get("Content-Length") or 0)
+                if status == 206:
+                    cr = resp.headers.get("Content-Range", "")
+                    if "/" in cr and cr.rsplit("/", 1)[1].isdigit():
+                        total_expected = int(cr.rsplit("/", 1)[1])
+                    elif content_len > 0:
+                        total_expected = downloaded + content_len
+                elif content_len > 0:
+                    total_expected = content_len
+
+                mode = "ab" if (downloaded > 0 and status == 206) else "wb"
+                last_pct = -10
+                with dest_gz.open(mode) as out_f:
+                    first_chunk = True
+                    while True:
+                        buf = resp.read(512 * 1024)
+                        if not buf:
+                            break
+                        if first_chunk and downloaded == 0:
+                            if len(buf) < 2 or buf[:2] != b"\x1f\x8b":
+                                raise ValueError(f"Mirror {label} returned non-gzip content (magic={buf[:4]!r})")
+                        first_chunk = False
+                        out_f.write(buf)
+                        downloaded += len(buf)
+                        if total_expected > 0:
+                            pct = int(downloaded * 100 / total_expected)
+                            if pct >= last_pct + 20 or pct == 100:
+                                last_pct = pct
+                                elapsed = max(0.1, time.perf_counter() - t_start)
+                                speed = (downloaded / 1048576.0) / elapsed
+                                print(
+                                    f"[danbooru-tags-mcp] [{label}] {pct}% "
+                                    f"({downloaded / 1048576:.1f}/{total_expected / 1048576:.1f} MB, {speed:.2f} MB/s)",
+                                    file=sys.stderr,
+                                    flush=True,
+                                )
+
+            if total_expected > 0 and downloaded < total_expected:
+                raise IOError(f"Incomplete download ({downloaded}/{total_expected} bytes)")
+            return
+        except Exception as exc:
+            if attempt >= max_attempts:
+                raise
+            print(
+                f"[danbooru-tags-mcp] [{label}] interrupted at {downloaded / 1048576:.1f} MB "
+                f"(attempt {attempt}/{max_attempts}: {exc}); resuming...",
+                file=sys.stderr,
+                flush=True,
+            )
+            time.sleep(1.5 * attempt)
+
+
 def resolve_or_download_db(
     explicit_db_path: str | pathlib.Path | None = None,
     *,
     auto_download: bool = True,
+    mirror: str | None = None,
 ) -> pathlib.Path:
-    """Resolve local SQLite DB path, or download & decompress from GitHub Releases into cache."""
+    """Resolve local SQLite DB path, or auto-download via fastest live mirror/GitHub Release into cache."""
     # 1. Explicit CLI argument
     if explicit_db_path:
         p = pathlib.Path(explicit_db_path).expanduser().resolve()
@@ -93,11 +242,29 @@ def resolve_or_download_db(
             f"Database not found at {cached_db}. Set DANBOORU_TAGS_DB or run with auto-download enabled."
         )
 
-    # 5. Auto-download .sqlite.gz from GitHub Releases (progress logged ONLY to stderr!)
-    url = os.environ.get("DANBOORU_TAGS_DB_URL", "").strip() or DEFAULT_GZ_URL
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    print(f"[danbooru-tags-mcp] First-time setup: downloading database from {url} ...", file=sys.stderr, flush=True)
+    # 5. Auto-download .sqlite.gz via mirror race + automatic fallback + strict SHA256 verification
+    mode = (mirror if mirror is not None else os.environ.get("DANBOORU_TAGS_MIRROR", "auto")).strip().lower()
+    raw_candidates = _build_candidate_urls(mirror)
+    if len(raw_candidates) > 1 and mode in ("auto", "cn", "china", "mirror"):
+        print("[danbooru-tags-mcp] Probing fastest download mirror (CN mirrors + GitHub)...", file=sys.stderr, flush=True)
+        probed = probe_mirrors(mirror)
+        live = [(r["name"], r["url"]) for r in probed if r["ok"]]
+        if mode in ("cn", "china", "mirror"):
+            # Keep CN mirrors ahead of github-direct when explicitly requested
+            live.sort(key=lambda x: x[0] == "github-direct")
+        candidates = live if live else raw_candidates
+        if live:
+            top = next(r for r in probed if r["name"] == live[0][0])
+            print(
+                f"[danbooru-tags-mcp] Fastest live source: {top['name']} ({top['latency_ms']:.0f} ms); "
+                f"{len(live)}/{len(probed)} endpoints reachable.",
+                file=sys.stderr,
+                flush=True,
+            )
+    else:
+        candidates = raw_candidates
 
+    cache_dir.mkdir(parents=True, exist_ok=True)
     fd_gz, tmp_gz_str = tempfile.mkstemp(prefix="db_dl_", suffix=".sqlite.gz", dir=str(cache_dir))
     os.close(fd_gz)
     tmp_gz = pathlib.Path(tmp_gz_str)
@@ -106,28 +273,32 @@ def resolve_or_download_db(
     os.close(fd_db)
     tmp_db = pathlib.Path(tmp_db_str)
 
+    errors: list[str] = []
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": "danbooru-tags-mcp/0.1.0"})
-        with urllib.request.urlopen(req, timeout=300) as resp, tmp_gz.open("wb") as out_f:
-            total = int(resp.headers.get("Content-Length") or 0)
-            downloaded = 0
-            last_pct = -10
-            while True:
-                buf = resp.read(512 * 1024)
-                if not buf:
-                    break
-                out_f.write(buf)
-                downloaded += len(buf)
-                if total > 0:
-                    pct = int(downloaded * 100 / total)
-                    if pct >= last_pct + 20:
-                        last_pct = pct
-                        print(
-                            f"[danbooru-tags-mcp] Downloading... {pct}% ({downloaded / 1048576:.1f}/{total / 1048576:.1f} MB)",
-                            file=sys.stderr,
-                            flush=True,
+        downloaded_ok = False
+        for label, url in candidates:
+            try:
+                if tmp_gz.exists():
+                    tmp_gz.unlink()
+                print(f"[danbooru-tags-mcp] Downloading database via [{label}]: {url}", file=sys.stderr, flush=True)
+                _download_with_resume(url, label, tmp_gz)
+
+                if EXPECTED_GZ_SHA256:
+                    gz_sha = _sha256_file(tmp_gz)
+                    if gz_sha.lower() != EXPECTED_GZ_SHA256.lower():
+                        raise ValueError(
+                            f"Mirror [{label}] gzip SHA256 mismatch! expected={EXPECTED_GZ_SHA256} actual={gz_sha}"
                         )
-        print("[danbooru-tags-mcp] Decompressing SQLite database...", file=sys.stderr, flush=True)
+                downloaded_ok = True
+                break
+            except Exception as exc:
+                errors.append(f"{label}: {exc}")
+                print(f"[danbooru-tags-mcp] [{label}] failed ({exc}), trying next mirror...", file=sys.stderr, flush=True)
+
+        if not downloaded_ok:
+            raise RuntimeError("All download mirrors failed:\n  - " + "\n  - ".join(errors))
+
+        print("[danbooru-tags-mcp] Verifying & decompressing SQLite database...", file=sys.stderr, flush=True)
         with gzip.open(tmp_gz, "rb") as f_in, tmp_db.open("wb") as f_out:
             shutil.copyfileobj(f_in, f_out, length=1024 * 1024)
 

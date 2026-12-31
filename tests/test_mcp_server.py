@@ -15,7 +15,13 @@ from mcp.client.stdio import stdio_client
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "src"))
 
-from danbooru_tags_mcp.db import DanbooruTagDB, resolve_or_download_db  # noqa: E402
+from danbooru_tags_mcp.db import (  # noqa: E402
+    CN_MIRROR_PREFIXES,
+    DEFAULT_GZ_URL,
+    DanbooruTagDB,
+    _build_candidate_urls,
+    resolve_or_download_db,
+)
 from danbooru_tags_mcp.formatter import escape_bare_parens, format_single_tag  # noqa: E402
 
 
@@ -164,9 +170,22 @@ async def test_stdio_mcp_e2e(db_path: pathlib.Path) -> None:
             print(f"[PASS] real stdio MCP e2e tests (tools={len(tool_names)}, prompt={data_fmt['prompt']})")
 
 
+def test_mirror_candidates() -> None:
+    auto_c = _build_candidate_urls("auto")
+    assert len(auto_c) == 1 + len(CN_MIRROR_PREFIXES) and auto_c[0][0] == "github-direct"
+    cn_c = _build_candidate_urls("cn")
+    assert cn_c[0][0] == CN_MIRROR_PREFIXES[0][0] and cn_c[-1][0] == "github-direct"
+    direct_c = _build_candidate_urls("direct")
+    assert direct_c == [("github-direct", DEFAULT_GZ_URL)]
+    custom_c = _build_candidate_urls("https://my-proxy.example.com")
+    assert custom_c[0][1] == "https://my-proxy.example.com/" + DEFAULT_GZ_URL
+    print("[PASS] mirror candidate selection tests")
+
+
 def main() -> None:
     db_path = resolve_or_download_db(auto_download=False)
     test_formatter()
+    test_mirror_candidates()
     test_db_engine(db_path)
     asyncio.run(test_stdio_mcp_e2e(db_path))
     print("ALL_MCP_TESTS_PASSED")

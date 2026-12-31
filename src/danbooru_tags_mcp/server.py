@@ -12,7 +12,7 @@ try:
 except ImportError:  # pragma: no cover - compatibility with mcp 1.x
     from mcp.server.fastmcp import FastMCP as _MCPServer
 
-from .db import DanbooruTagDB, resolve_or_download_db
+from .db import DanbooruTagDB, probe_mirrors, resolve_or_download_db
 from .formatter import dedupe_preserve_order, format_single_tag, normalize_canonical_tag
 
 mcp = _MCPServer(
@@ -29,12 +29,13 @@ mcp = _MCPServer(
 
 _DB_INSTANCE: DanbooruTagDB | None = None
 _EXPLICIT_DB_PATH: str | None = None
+_MIRROR_MODE: str | None = None
 
 
 def get_db() -> DanbooruTagDB:
     global _DB_INSTANCE
     if _DB_INSTANCE is None:
-        db_path = resolve_or_download_db(_EXPLICIT_DB_PATH, auto_download=True)
+        db_path = resolve_or_download_db(_EXPLICIT_DB_PATH, auto_download=True, mirror=_MIRROR_MODE)
         _DB_INSTANCE = DanbooruTagDB(db_path)
     return _DB_INSTANCE
 
@@ -228,7 +229,7 @@ def resource_guide() -> str:
 
 
 def main() -> None:
-    global _EXPLICIT_DB_PATH
+    global _EXPLICIT_DB_PATH, _MIRROR_MODE
     parser = argparse.ArgumentParser(
         prog="danbooru-tags-mcp",
         description="MCP server for 511,888 multilingual non-artist Danbooru tags.",
@@ -239,15 +240,34 @@ def main() -> None:
         help="Path to local danbooru-tags-mcp-db-*.sqlite file (overrides DANBOORU_TAGS_DB).",
     )
     parser.add_argument(
+        "--mirror",
+        default=None,
+        help="Download mirror mode: auto (default, race CN mirrors + GitHub), cn (China mirrors first), direct (GitHub only), or custom proxy prefix URL.",
+    )
+    parser.add_argument(
+        "--probe-mirrors",
+        action="store_true",
+        help="Probe built-in China download mirrors & GitHub direct latency and exit.",
+    )
+    parser.add_argument(
         "--download-only",
         action="store_true",
         help="Ensure the SQLite database is downloaded/verified in cache and exit.",
     )
     args = parser.parse_args()
     _EXPLICIT_DB_PATH = args.db
+    _MIRROR_MODE = args.mirror
+
+    if args.probe_mirrors:
+        results = probe_mirrors(_MIRROR_MODE)
+        for r in results:
+            flag = "OK  " if r["ok"] else "FAIL"
+            detail = f"{r['latency_ms']:6.1f} ms" if r["ok"] else f"{r['latency_ms']:6.1f} ms ({r['error']})"
+            print(f"[{flag}] {r['name']:<22s} {detail}", file=sys.stderr)
+        return
 
     if args.download_only:
-        path = resolve_or_download_db(_EXPLICIT_DB_PATH, auto_download=True)
+        path = resolve_or_download_db(_EXPLICIT_DB_PATH, auto_download=True, mirror=_MIRROR_MODE)
         print(f"Database ready: {path}", file=sys.stderr)
         return
 
